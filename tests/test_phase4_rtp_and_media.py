@@ -84,7 +84,11 @@ def test_rtp_sequence_gaps_ooo_dup_rollover_and_sdp_correlation(tmp_path: Path) 
         assert len(streams) == 1
         st = streams[0]
         assert int(st["ssrc"]) == 0xCAFEBABE
-        assert str(st["call_id"]) == "rtp-test-call-01"
+        sip_dbg = [
+            (r["call_id"], r["has_sdp"], r["sdp_json"])
+            for r in db.connect().execute("SELECT call_id, has_sdp, sdp_json FROM sip_messages")
+        ]
+        assert str(st["call_id"]) == "rtp-test-call-01", f"stored SIP/SDP: {sip_dbg}"
         assert int(st["loss_count"]) == 2
         assert int(st["dup_count"]) >= 1
         assert int(st["ooo_count"]) >= 1
