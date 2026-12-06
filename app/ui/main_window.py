@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         self._active_workspace: SessionWorkspace | None = None
         self._active_db: SessionDatabase | None = None
         self._worker: CaptureAnalysisWorker | None = None
+        self.last_error: str | None = None
 
         self._orphans_cleaned_on_boot = SessionWorkspace.cleanup_abandoned_sessions(
             temp_root=self.config.temp_root_override
@@ -338,7 +339,17 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(False)
         self.dashboard_view.set_busy_state(False, f"Analysis failed: {error_msg}")
         self.statusBar().showMessage("Analysis failed — temporary workspace cleaned.")
-        QMessageBox.critical(self, "Capture Analysis Error", error_msg)
+        self.last_error = error_msg
+        # Non-blocking: a modal exec() here would freeze headless/CI runs forever.
+        box = QMessageBox(
+            QMessageBox.Icon.Critical,
+            "Capture Analysis Error",
+            error_msg,
+            QMessageBox.StandardButton.Ok,
+            self,
+        )
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
     def _open_limits_dialog(self) -> None:
         dlg = _LimitsDialog(self.config, self)
