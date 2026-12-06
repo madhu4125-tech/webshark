@@ -356,7 +356,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.request_cancel()
-            self._worker.wait(3000)
+            if not self._worker.wait(10000):
+                # Worker still running: don't tear down its workspace underneath it.
+                # It cleans up after itself once TShark is killed.
+                event.accept()
+                return
             self._worker = None
         self.delete_active_analysis(silent=True)
         super().closeEvent(event)

@@ -154,6 +154,9 @@ class SipAnalyser:
             "sip,sdp,tls",
             "-T",
             "json",
+            # Repeated fields (Via, m= lines...) must be arrays, otherwise
+            # json.loads silently keeps only the last duplicate key.
+            "--no-duplicate-keys",
         ]
         json_chunks: list[str] = []
         for line in self.runner.stream_lines(
