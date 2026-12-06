@@ -1,0 +1,100 @@
+name: WebShark Portable CI
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - develop
+      - "release/**"
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-windows-foundation:
+    name: Windows x64 Automated Verification
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+          cache: "pip"
+
+      - name: Install Wireshark (TShark CLI Dissector with Chocolatey Retry + Official Installer Fallback)
+        shell: pwsh
+        run: |
+          $tsharkPath = "C:\Program Files\Wireshark\tshark.exe"
+          $installed = $false
+
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "Chocolatey wireshark install attempt $attempt of 3..."
+            choco install wireshark --no-progress -y --limit-output
+            if ((Test-Path $tsharkPath)) {
+              $installed = $true
+              break
+            }
+            Start-Sleep -Seconds (5 * $attempt)
+          }
+
+          if (-not $installed) {
+            Write-Host "Chocolatey feed unavailable; falling back to official Wireshark x64 release lookup..."
+            $dlPage = Invoke-WebRequest -Uri "https://www.wireshark.org/download.html" -UseBasicParsing -TimeoutSec 30
+            $match = [regex]::Match($dlPage.Content, 'https://[^\s"<>]+Wireshark-[0-9]+\.[0-9]+\.[0-9]+-x64\.exe')
+            if (-not $match.Success) {
+              throw "Could not discover official Wireshark x64 installer URL."
+            }
+            $installerUrl = $match.Value
+            $installerPath = Join-Path $env:TEMP "wireshark-x64-setup.exe"
+            Write-Host "Downloading $installerUrl ..."
+            Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing -TimeoutSec 120
+            Start-Process -FilePath $installerPath -ArgumentList "/S" -Wait -NoNewWindow
+            Remove-Item -Path $installerPath -Force -ErrorAction SilentlyContinue
+          }
+
+          if (-not (Test-Path $tsharkPath)) {
+            throw "TShark installation failed at $tsharkPath"
+          }
+
+          & $tsharkPath --version
+          echo "WEBSHARK_DEV_TSHARK_PATH=$tsharkPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install Project & Test Dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint & Security Check (Ruff)
+        shell: pwsh
+        run: |
+          ruff check app tests
+
+      - name: Execute Automated Test Suite (Pytest + Headless Qt + Synthetic Captures)
+        shell: pwsh
+        run: |
+          pytest -v --tb=short
+
+      - name: Verify Zero Residual Temp Sessions After Tests
+        shell: pwsh
+        run: |
+          $leftovers = Get-ChildItem -Path $env:TEMP -Filter "WebShark_Session_*" -ErrorAction SilentlyContinue
+          if ($leftovers) {
+            Write-Error "Zero-retention violation: residual session folders found: $($leftovers.FullName)"
+            exit 1
+          }
+          Write-Host "Zero-retention verification passed: 0 residual WebShark_Session_* directories."
