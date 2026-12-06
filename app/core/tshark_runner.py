@@ -38,7 +38,16 @@ class _Win32JobGuard:
         if sys.platform != "win32":
             return
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 
         JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
         JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
@@ -117,7 +126,9 @@ class _Win32JobGuard:
 
     def close(self) -> None:
         if sys.platform == "win32" and self._job_handle:
-            ctypes.windll.kernel32.CloseHandle(self._job_handle)
+            closer = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+            closer.argtypes = [ctypes.c_void_p]
+            closer(self._job_handle)
             self._job_handle = None
 
 

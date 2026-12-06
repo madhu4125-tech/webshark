@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -108,6 +108,7 @@ class RtpAnalyser:
         "rtcp.ssrc.cum_lost",
         "rtcp.ssrc.ext_high_seq",
         "rtcp.ssrc.jitter",
+        "rtcp.senderssrc",
     )
 
     def __init__(self, runner: TSharkRunner, db: SessionDatabase) -> None:
@@ -170,6 +171,7 @@ class RtpAnalyser:
             rtcp_cum_lost = _parse_int_or_none(cols[16])
             rtcp_ext_seq = _parse_int_or_none(cols[17])
             rtcp_jitter = _parse_int_or_none(cols[18])
+            rtcp_sender_ssrc = _parse_int_or_none(cols[19])
 
             if ssrc is not None and seq is not None and rtp_ts is not None and pt is not None:
                 key = (src_ip, sport, dst_ip, dport, ssrc)
@@ -189,7 +191,7 @@ class RtpAnalyser:
                     RtcpReportRecord(
                         frame_no=frame_no,
                         ts_epoch=ts_epoch,
-                        sender_ssrc=ssrc,
+                        sender_ssrc=rtcp_sender_ssrc if rtcp_sender_ssrc is not None else ssrc,
                         reported_ssrc=rtcp_ssrc,
                         pt_type=rtcp_pt or 201,
                         fraction_lost=rtcp_frac,
@@ -284,7 +286,7 @@ class RtpAnalyser:
         last_ts = float(pkts[-1]["ts_epoch"])
         duration_sec = max(0.0, last_ts - first_ts)
         pkt_count = len(pkts)
-        dominant_pt = int(pkts[0]["pt"])
+        dominant_pt = int(Counter(int(p["pt"]) for p in pkts).most_common(1)[0][0])
 
         sdp_info = (
             sdp_map.get((dst_ip, dport))
@@ -301,7 +303,8 @@ class RtpAnalyser:
         )
 
         highest_seq: int | None = None
-        missing_seqs: set[int] = set()
+        ext_highest = 0  # extended (cycle-aware) highest sequence number
+        missing_seqs: set[int] = set()  # extended sequence numbers
         seen_recent: deque[int] = deque(maxlen=SLIDING_SEQ_WINDOW)
         seen_set: set[int] = set()
 
@@ -374,7 +377,7 @@ class RtpAnalyser:
             elif diff < MAX_DROPOUT:
                 if diff > 1:
                     gap_missing = [(highest_seq + offset) & 0xFFFF for offset in range(1, diff)]
-                    missing_seqs.update(gap_missing)
+                    missing_seqs.update(ext_highest + offset for offset in range(1, diff))
                     seq_gaps.append(
                         {
                             "frame_no": f_no,
@@ -384,12 +387,13 @@ class RtpAnalyser:
                         }
                     )
                 highest_seq = seq
+                ext_highest += diff
             elif diff > (65536 - MAX_MISORDER):
                 ooo_count += 1
-                if seq in missing_seqs:
-                    missing_seqs.remove(seq)
+                missing_seqs.discard(ext_highest - (65536 - diff))
             else:
                 highest_seq = seq
+                ext_highest += diff
 
             if len(seen_recent) >= SLIDING_SEQ_WINDOW:
                 evicted = seen_recent.popleft()

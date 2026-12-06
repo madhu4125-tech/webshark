@@ -19,11 +19,14 @@ def _acquire_single_instance_mutex() -> int | None:
     if sys.platform != "win32":
         return 1
     ERROR_ALREADY_EXISTS = 183
-    kernel32 = ctypes.windll.kernel32
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX_NAME)
     if not handle:
         return 1
-    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
         return None
     return int(handle)
@@ -52,7 +55,9 @@ def main() -> int:
         return app.exec()
     finally:
         if sys.platform == "win32" and mutex_handle not in (None, 1):
-            ctypes.windll.kernel32.CloseHandle(mutex_handle)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle(mutex_handle)
 
 
 if __name__ == "__main__":

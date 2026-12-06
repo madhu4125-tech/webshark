@@ -250,6 +250,11 @@ class RtcpReportRecord:
     jitter: int | None
 
 
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcards so user input is matched literally (use with ESCAPE '\\')."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @dataclass(slots=True)
 class PacketFilterCriteria:
     """Parameterized filter model for safe SQLite querying in Packet Explorer."""
@@ -266,15 +271,17 @@ class PacketFilterCriteria:
 
         proto = self.protocol.strip().upper()
         if proto:
+            esc_proto = _escape_like(proto)
             clauses.append(
-                "(UPPER(proto) = ? OR UPPER(proto) LIKE ? OR UPPER(proto) LIKE ? OR UPPER(proto) LIKE ?)"
+                "(UPPER(proto) = ? OR UPPER(proto) LIKE ? ESCAPE '\\' "
+                "OR UPPER(proto) LIKE ? ESCAPE '\\' OR UPPER(proto) LIKE ? ESCAPE '\\')"
             )
-            params.extend([proto, f"{proto}/%", f"%/{proto}", f"%/{proto}/%"])
+            params.extend([proto, f"{esc_proto}/%", f"%/{esc_proto}", f"%/{esc_proto}/%"])
 
         ip_val = self.ip_address.strip()
         if ip_val:
-            clauses.append("(src_ip LIKE ? OR dst_ip LIKE ?)")
-            like_ip = f"%{ip_val}%"
+            clauses.append("(src_ip LIKE ? ESCAPE '\\' OR dst_ip LIKE ? ESCAPE '\\')")
+            like_ip = f"%{_escape_like(ip_val)}%"
             params.extend([like_ip, like_ip])
 
         if self.port is not None:
@@ -289,9 +296,11 @@ class PacketFilterCriteria:
         text = self.search_text.strip()
         if text:
             clauses.append(
-                "(info LIKE ? OR proto LIKE ? OR src_ip LIKE ? OR dst_ip LIKE ? OR CAST(frame_no AS TEXT) = ?)"
+                "(info LIKE ? ESCAPE '\\' OR proto LIKE ? ESCAPE '\\' "
+                "OR src_ip LIKE ? ESCAPE '\\' OR dst_ip LIKE ? ESCAPE '\\' "
+                "OR CAST(frame_no AS TEXT) = ?)"
             )
-            like_txt = f"%{text}%"
+            like_txt = f"%{_escape_like(text)}%"
             params.extend([like_txt, like_txt, like_txt, like_txt, text])
 
         if not clauses:

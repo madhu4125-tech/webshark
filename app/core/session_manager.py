@@ -24,7 +24,11 @@ def _is_pid_running(pid: int) -> bool:
     if sys.platform == "win32":
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ctypes.get_last_error() == 5
@@ -56,10 +60,13 @@ def _best_effort_zero_and_unlink(file_path: Path) -> None:
             size = file_path.stat().st_size
             wipe_len = min(size, 16 * 1024 * 1024)
             with file_path.open("r+b") as fh:
-                if wipe_len > 0:
-                    fh.write(b"\x00" * min(wipe_len, 65536))
-                fh.truncate(0)
+                remaining = wipe_len
+                chunk = b"\x00" * 65536
+                while remaining > 0:
+                    fh.write(chunk[: min(remaining, len(chunk))])
+                    remaining -= len(chunk)
                 fh.flush()
+                fh.truncate(0)
     except OSError:
         pass
     finally:
