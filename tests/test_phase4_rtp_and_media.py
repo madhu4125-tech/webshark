@@ -136,7 +136,11 @@ def test_rtp_jitter_and_srtp_flag_in_ui(qtbot, tmp_path: Path) -> None:
     window.show()
 
     window.start_capture_analysis(pcap_file)
-    qtbot.waitUntil(lambda: window.delete_btn.isEnabled(), timeout=15000)
+    qtbot.waitUntil(
+        lambda: window.delete_btn.isEnabled() or window.last_error is not None,
+        timeout=60000,
+    )
+    assert window.last_error is None, f"Analysis failed: {window.last_error}"
 
     streams = window._active_db.fetch_rtp_streams()
     assert len(streams) == 1
