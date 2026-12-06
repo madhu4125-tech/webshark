@@ -87,7 +87,7 @@ jobs:
       - name: Execute Automated Test Suite (Pytest + Headless Qt + Synthetic Captures)
         shell: pwsh
         run: |
-          pytest -v --tb=long -x
+          pytest -v --tb=short
 
       - name: Verify Zero Residual Temp Sessions After Tests
         shell: pwsh
