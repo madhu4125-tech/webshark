@@ -135,6 +135,49 @@ def _find_layer_dict(obj: Any, target_key: str) -> dict[str, Any] | None:
     return None
 
 
+def _find_first_str(obj: Any, key: str) -> str | None:
+    """Depth-first search for the first scalar value stored under ``key``.
+
+    TShark JSON nests most SIP header fields inside ``*_tree`` sub-objects
+    (e.g. ``sip.msg_hdr_tree``), so a top-level ``dict.get`` misses them.
+    """
+    if isinstance(obj, dict):
+        if key in obj:
+            val = obj[key]
+            if isinstance(val, list):
+                for item in val:
+                    if isinstance(item, (str, int, float)):
+                        return str(item)
+            elif isinstance(val, (str, int, float)):
+                return str(val)
+        for child in obj.values():
+            found = _find_first_str(child, key)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _find_first_str(item, key)
+            if found is not None:
+                return found
+    return None
+
+
+def _collect_strs(obj: Any, key: str) -> list[str]:
+    """Collect every scalar value stored under ``key`` at any depth, in document order."""
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for k, val in obj.items():
+            if k == key:
+                items = val if isinstance(val, list) else [val]
+                out.extend(str(i) for i in items if isinstance(i, (str, int, float)))
+            if isinstance(val, (dict, list)):
+                out.extend(_collect_strs(val, key))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_collect_strs(item, key))
+    return out
+
+
 class SipAnalyser:
     """Extracts SIP/SDP packets via TShark JSON and builds transactions & dialogs."""
 
@@ -166,6 +209,7 @@ class SipAnalyser:
         ):
             json_chunks.append(line)
 
+        frame_ts = self._load_frame_timestamps()
         raw_json = "\n".join(json_chunks).strip()
         packets: list[Any] = []
         if raw_json:
@@ -189,10 +233,14 @@ class SipAnalyser:
 
             frame_layer = layers.get("frame", {})
             frame_no = int(str(frame_layer.get("frame.number", "0")).split(",")[0] or "0")
-            try:
-                ts_epoch = float(str(frame_layer.get("frame.time_epoch", "0")).split(",")[0] or "0")
-            except ValueError:
-                ts_epoch = 0.0
+            # TShark JSON may render frame.time_epoch as an ISO string, so use the
+            # numeric timestamp already indexed in Pass 1.
+            ts_epoch = frame_ts.get(frame_no, 0.0)
+            if ts_epoch == 0.0:
+                try:
+                    ts_epoch = float(str(frame_layer.get("frame.time_epoch", "0")).split(",")[0])
+                except ValueError:
+                    ts_epoch = 0.0
 
             src_ip, dst_ip, src_port, dst_port = self._extract_endpoints(layers)
 
@@ -282,6 +330,13 @@ class SipAnalyser:
             total_retrans=total_retrans,
             tls_warnings=tls_count,
         )
+
+    def _load_frame_timestamps(self) -> dict[int, float]:
+        conn = self.db.connect()
+        return {
+            int(r["frame_no"]): float(r["ts_epoch"])
+            for r in conn.execute("SELECT frame_no, ts_epoch FROM frames")
+        }
 
     def _fallback_messages_from_frames_table(
         self, seen_frames: set[int]
@@ -379,12 +434,7 @@ class SipAnalyser:
         sdp_layer: Any,
     ) -> SipMessageRecord | None:
         def _first_val(key: str) -> str | None:
-            val = sip_layer.get(key)
-            if val is None:
-                return None
-            if isinstance(val, list):
-                return str(val[0]) if val else None
-            return str(val)
+            return _find_first_str(sip_layer, key)
 
         call_id = _first_val("sip.Call-ID")
         if not call_id:
@@ -399,6 +449,13 @@ class SipAnalyser:
         via_hdr = _first_val("sip.Via")
         cseq_hdr = _first_val("sip.CSeq")
         contact_hdr = _first_val("sip.Contact")
+
+        if reason is None:
+            status_line = _first_val("sip.Status-Line")
+            if status_line:
+                parts = status_line.split(None, 2)
+                if len(parts) == 3:
+                    reason = parts[2].strip()
 
         status_code: int | None = None
         if status_raw is not None:
@@ -417,22 +474,32 @@ class SipAnalyser:
         if isinstance(sdp_layer, dict):
             has_sdp = True
             media_list: list[dict[str, Any]] = []
-            m_lines = sdp_layer.get("sdp.media_line") or sdp_layer.get("sdp.media")
-            c_addrs = sdp_layer.get("sdp.connection_info.address")
+            m_items = _collect_strs(sdp_layer, "sdp.media") or _collect_strs(
+                sdp_layer, "sdp.media_line"
+            )
+            c_addrs = _collect_strs(sdp_layer, "sdp.connection_info.address")
+            rtpmap: dict[str, str] = {}
+            for attr in _collect_strs(sdp_layer, "sdp.media_attr"):
+                if attr.startswith("rtpmap:"):
+                    sp = attr[len("rtpmap:") :].strip().split(None, 1)
+                    if len(sp) == 2:
+                        rtpmap[sp[0]] = sp[1]
             enc_flag = "sdp.crypto" in str(sdp_layer) or "SAVP" in str(sdp_layer)
-            if m_lines:
-                m_items = m_lines if isinstance(m_lines, list) else [m_lines]
-                for m_str in m_items:
-                    parts = str(m_str).split()
-                    media_list.append(
-                        {
-                            "media_type": parts[0] if len(parts) > 0 else "audio",
-                            "port": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0,
-                            "transport": parts[2] if len(parts) > 2 else "RTP/AVP",
-                            "conn_ip": str(c_addrs[0] if isinstance(c_addrs, list) else (c_addrs or "")),
-                            "encrypted": enc_flag,
-                        }
-                    )
+            for idx, m_str in enumerate(m_items):
+                parts = str(m_str).split()
+                fmts = parts[3:]
+                conn_ip = c_addrs[idx] if idx < len(c_addrs) else (c_addrs[0] if c_addrs else "")
+                media_list.append(
+                    {
+                        "media_type": parts[0] if len(parts) > 0 else "audio",
+                        "port": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0,
+                        "transport": parts[2] if len(parts) > 2 else "RTP/AVP",
+                        "conn_ip": conn_ip,
+                        "encrypted": enc_flag,
+                        "formats": fmts,
+                        "codecs": [f"{f}:{rtpmap[f]}" for f in fmts if f in rtpmap],
+                    }
+                )
             sdp_dict = {"media": media_list, "has_encryption": enc_flag}
 
         msg_body = _first_val("sip.msg_body")

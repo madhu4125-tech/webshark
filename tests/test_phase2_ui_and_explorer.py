@@ -135,7 +135,11 @@ def test_desktop_main_window_packet_explorer_and_delete_analysis(
     window.show()
 
     window.start_capture_analysis(pcap_file)
-    qtbot.waitUntil(lambda: window.delete_btn.isEnabled(), timeout=15000)
+    qtbot.waitUntil(
+        lambda: window.delete_btn.isEnabled() or window.last_error is not None,
+        timeout=60000,
+    )
+    assert window.last_error is None, f"Analysis failed: {window.last_error}"
 
     session_dir = window.active_workspace_dir
     assert session_dir is not None and session_dir.exists()

@@ -105,8 +105,8 @@ class RtpAnalyser:
         "rtcp.pt",
         "rtcp.ssrc.identifier",
         "rtcp.ssrc.fraction",
-        "rtcp.ssrc.cum_lost",
-        "rtcp.ssrc.ext_high_seq",
+        "rtcp.ssrc.cum_nr",
+        "rtcp.ssrc.ext_high",
         "rtcp.ssrc.jitter",
         "rtcp.senderssrc",
     )

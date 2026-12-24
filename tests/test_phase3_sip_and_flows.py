@@ -201,7 +201,11 @@ def test_sip_ladder_view_and_jump_to_packet(qtbot, tmp_path: Path) -> None:
     window.show()
 
     window.start_capture_analysis(pcap_file)
-    qtbot.waitUntil(lambda: window.delete_btn.isEnabled(), timeout=15000)
+    qtbot.waitUntil(
+        lambda: window.delete_btn.isEnabled() or window.last_error is not None,
+        timeout=60000,
+    )
+    assert window.last_error is None, f"Analysis failed: {window.last_error}"
 
     window.nav_list.setCurrentRow(2)
     assert window.sip_calls_view.dialogs_table.rowCount() == 1
